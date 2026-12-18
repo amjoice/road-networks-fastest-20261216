@@ -44,118 +44,124 @@ try:
 except Exception:  # pragma: no cover - _json is part of CPython
     _scan = None
 
-_TAB = bytes.maketrans(b"\n ", b",,")
-_INF = 1 << 62
+_SEPARATORS = bytes.maketrans(b"\n ", b",,")
+_UNREACHED = 1 << 62
 
 
-def parse(data):
-    """All integers of the input as one flat list."""
+def parse(raw):
+    """Flatten every integer in the input into a single list."""
     if _scan is not None:
         try:
-            if data[-1:] == b"\n":
-                data = data[:-1]
-            return _scan((b"[" + data.translate(_TAB) + b"]").decode(), 0)[0]
+            body = raw[:-1] if raw[-1:] == b"\n" else raw
+            array_text = (b"[" + body.translate(_SEPARATORS) + b"]").decode()
+            return _scan(array_text, 0)[0]
         except Exception:
             pass
-    return list(map(int, data.split()))
+    return list(map(int, raw.split()))
 
 
-def solve(a):
-    """Flat int list -> answer text, one line per map."""
-    push = heappush
-    pop = heappop
-    inf = _INF
-    t = a[0]
-    i = 1
-    out = []
-    for _ in range(t):
-        n = a[i]
-        m = a[i + 1]
-        s = a[i + 2]
-        i += 3
-        if m == 0 or s == n:
-            # No roads: only the hubs are reachable.  Every node a hub:
-            # all reachable at distance 0.  Either way skip the roads.
-            out.append(f"{s if m == 0 else n} 0")
-            i += s + 3 * m
+def solve(nums):
+    """Turn the flat integer list into one answer line per map."""
+    heap_push = heappush
+    heap_pop = heappop
+    lines = []
+    pos = 1
+    for _map in range(nums[0]):
+        nodes = nums[pos]
+        roads = nums[pos + 1]
+        hubs = nums[pos + 2]
+        pos += 3
+        if roads == 0 or hubs == nodes:
+            # No roads leaves only the hubs reachable; if every node is
+            # a hub, everything is reachable at distance 0.  Both cases
+            # can skip straight past this map's roads.
+            lines.append(f"{hubs if roads == 0 else nodes} 0")
+            pos += hubs + 3 * roads
             continue
-        adj = [[] for _ in range(n)]
-        dist = [inf] * n
-        stack = []
-        for _ in range(s):
-            h = a[i]
-            i += 1
-            dist[h] = 0
-            stack.append(h)
-        end = i + 3 * m
-        if m > 12 * n:
-            # Possibly dense with parallel roads: sample the first roads
-            # and keep only the shortest per (u, v) pair if many repeat.
-            k = m if m < 1500 else 1500
-            uniq = len({(u << 13) | v
-                        for u, v in zip(a[i:i + 3 * k:3],
-                                        a[i + 1:i + 1 + 3 * k:3])})
-            if uniq < 0.62 * k:
-                best = {}
-                for u, v, w in zip(a[i:end:3], a[i + 1:end:3],
-                                   a[i + 2:end:3]):
-                    if u != v:
-                        key = (u << 13) | v
-                        old = best.get(key)
-                        if old is None or w < old:
-                            best[key] = w
-                for key, w in best.items():
-                    adj[key >> 13].append((w << 13) | (key & 8191))
-            else:
-                for u, v, w in zip(a[i:end:3], a[i + 1:end:3],
-                                   a[i + 2:end:3]):
-                    adj[u].append((w << 13) | v)
-        else:
-            for u, v, w in zip(a[i:end:3], a[i + 1:end:3], a[i + 2:end:3]):
-                adj[u].append((w << 13) | v)
-        i = end
 
-        heap = []
-        cnt = 0
-        tot = 0
-        while stack or heap:
-            if stack:
-                u = stack.pop()
-                d = dist[u]
+        adjacency = [[] for _ in range(nodes)]
+        distance = [_UNREACHED] * nodes
+        # Nodes already settled at their final distance, awaiting
+        # relaxation: the hubs first, then anything a zero road reaches.
+        ready = []
+        for hub in nums[pos:pos + hubs]:
+            distance[hub] = 0
+            ready.append(hub)
+        pos += hubs
+
+        roads_end = pos + 3 * roads
+        tails = nums[pos:roads_end:3]
+        heads = nums[pos + 1:roads_end:3]
+        weights = nums[pos + 2:roads_end:3]
+        pos = roads_end
+
+        # A dense map may repeat the same (tail, head) pair many times.
+        # Sample its opening roads; when under 62% of the sampled pairs
+        # are distinct, keep just the shortest road for each pair so
+        # Dijkstra has far fewer edges to relax.
+        sample = roads if roads < 1500 else 1500
+        crowded = roads > 12 * nodes and len(
+            {(tail << 13) | head
+             for tail, head in zip(tails[:sample], heads[:sample])}
+        ) < 0.62 * sample
+        if crowded:
+            shortest = {}
+            for tail, head, weight in zip(tails, heads, weights):
+                if tail != head:
+                    pair = (tail << 13) | head
+                    previous = shortest.get(pair)
+                    if previous is None or weight < previous:
+                        shortest[pair] = weight
+            for pair, weight in shortest.items():
+                adjacency[pair >> 13].append((weight << 13) | (pair & 8191))
+        else:
+            for tail, head, weight in zip(tails, heads, weights):
+                adjacency[tail].append((weight << 13) | head)
+
+        pending = []
+        reached = 0
+        distance_sum = 0
+        while ready or pending:
+            if ready:
+                node = ready.pop()
+                settled = distance[node]
             else:
-                key = pop(heap)
-                u = key & 8191
-                d = key >> 13
-                if d != dist[u]:  # outdated heap entry
+                packed = heap_pop(pending)
+                node = packed & 8191
+                settled = packed >> 13
+                if settled != distance[node]:  # superseded heap entry
                     continue
-            cnt += 1
-            tot += d
-            if cnt == n:
+            reached += 1
+            distance_sum += settled
+            if reached == nodes:
                 break
-            for e in adj[u]:
-                w = e >> 13
-                nd = d + w
-                v = e & 8191
-                if nd < dist[v]:
-                    dist[v] = nd
-                    if w:
-                        push(heap, (nd << 13) | v)
+            for packed_road in adjacency[node]:
+                weight = packed_road >> 13
+                candidate = settled + weight
+                neighbour = packed_road & 8191
+                if candidate < distance[neighbour]:
+                    distance[neighbour] = candidate
+                    if weight:
+                        heap_push(pending, (candidate << 13) | neighbour)
                     else:
-                        stack.append(v)
-        out.append(f"{cnt} {tot}")
-    return "\n".join(out) + "\n"
+                        ready.append(neighbour)
+        lines.append(f"{reached} {distance_sum}")
+    return "\n".join(lines) + "\n"
 
 
 def main():
-    in_dir = environ.get("MAKEFUN_INPUT_DIR") or "/input"
-    out_dir = environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
-    name = listdir(in_dir)[0]
-    with open(in_dir + "/" + name, "rb") as f:
-        data = f.read()
-    answer = solve(parse(data))
-    out_name = name[:-3] + ".out" if name.endswith(".in") else name + ".out"
-    with open(out_dir + "/" + out_name, "w") as f:
-        f.write(answer)
+    input_dir = environ.get("MAKEFUN_INPUT_DIR") or "/input"
+    output_dir = environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
+    input_name = listdir(input_dir)[0]
+    with open(input_dir + "/" + input_name, "rb") as handle:
+        raw = handle.read()
+    result_text = solve(parse(raw))
+    if input_name.endswith(".in"):
+        output_name = input_name[:-3] + ".out"
+    else:
+        output_name = input_name + ".out"
+    with open(output_dir + "/" + output_name, "w") as handle:
+        handle.write(result_text)
 
 
 if __name__ == "__main__":
